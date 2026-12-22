@@ -2,6 +2,15 @@ name: iPhone dev build
 
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: "GitHub Mac to build on (if one stays queued, try another)"
+        type: choice
+        default: macos-15-intel
+        options:
+          - macos-15-intel
+          - macos-15
+          - macos-26
 
 concurrency:
   group: ios-dev-build
@@ -9,8 +18,8 @@ concurrency:
 
 jobs:
   build:
-    runs-on: macos-15
-    timeout-minutes: 60
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 90
     steps:
       - name: Get the code
         uses: actions/checkout@v4
