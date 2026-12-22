@@ -6,11 +6,11 @@ on:
       runner:
         description: "GitHub Mac to build on (if one stays queued, try another)"
         type: choice
-        default: macos-15-intel
+        default: macos-26
         options:
-          - macos-15-intel
-          - macos-15
           - macos-26
+          - macos-15
+          - macos-15-intel
 
 concurrency:
   group: ios-dev-build
@@ -30,13 +30,15 @@ jobs:
           node-version: 22
           cache: npm
 
-      - name: Use Xcode 26
+      - name: Use the newest Xcode (26.4 or later)
         run: |
           echo "Xcode versions on this Mac:"
           ls -d /Applications/Xcode*.app
-          XCODE=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | grep -vi beta | sort -V | tail -n 1)
-          if [ -z "$XCODE" ]; then
-            echo "No Xcode 26 on this Mac. Run the workflow again and pick macos-26."
+          XCODE=$(ls -d /Applications/Xcode_2*.app 2>/dev/null | grep -vi beta | sort -V | tail -n 1)
+          VERSION=$(basename "$XCODE" .app | sed 's/Xcode_//')
+          if [ -z "$XCODE" ] || [ "$(printf '%s\n' 26.4 "$VERSION" | sort -V | head -n 1)" != "26.4" ]; then
+            echo "This Mac's newest Xcode is ${VERSION:-none}; Vela needs 26.4 or later."
+            echo "Run the workflow again and pick another Mac (macos-26 first)."
             exit 1
           fi
           sudo xcode-select -s "$XCODE"
