@@ -1,0 +1,60 @@
+name: iPhone dev build
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: ios-dev-build
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - name: Get the code
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install packages
+        run: npm ci
+
+      - name: Generate the iOS project
+        run: npx expo prebuild --platform ios --no-install --clean
+
+      - name: Install CocoaPods
+        working-directory: ios
+        run: pod install
+
+      - name: Build the app (unsigned)
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -workspace ios/Vela.xcworkspace \
+            -scheme Vela \
+            -configuration Debug \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build | tail -n 80
+
+      - name: Package as .ipa
+        run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Debug-iphoneos/Vela.app Payload/
+          zip -qry Vela-dev.ipa Payload
+
+      - name: Upload the .ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: Vela-dev-ipa
+          path: Vela-dev.ipa
+          retention-days: 14
