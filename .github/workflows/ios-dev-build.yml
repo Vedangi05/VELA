@@ -22,13 +22,25 @@ jobs:
     timeout-minutes: 90
     steps:
       - name: Get the code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm
+
+      - name: Use Xcode 26
+        run: |
+          echo "Xcode versions on this Mac:"
+          ls -d /Applications/Xcode*.app
+          XCODE=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | grep -vi beta | sort -V | tail -n 1)
+          if [ -z "$XCODE" ]; then
+            echo "No Xcode 26 on this Mac. Run the workflow again and pick macos-26."
+            exit 1
+          fi
+          sudo xcode-select -s "$XCODE"
+          xcodebuild -version
 
       - name: Install packages
         run: npm ci
@@ -42,7 +54,6 @@ jobs:
 
       - name: Build the app (unsigned)
         run: |
-          set -o pipefail
           xcodebuild \
             -workspace ios/Vela.xcworkspace \
             -scheme Vela \
@@ -53,7 +64,14 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
-            build | tail -n 80
+            build > build.log 2>&1 || {
+              echo "===== ERRORS ====="
+              grep -E "error:|error -|failed" build.log | head -n 60
+              echo "===== LAST LINES ====="
+              tail -n 40 build.log
+              exit 1
+            }
+          echo "Build succeeded"
 
       - name: Package as .ipa
         run: |
