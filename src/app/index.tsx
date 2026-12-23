@@ -24,7 +24,8 @@ import { askAboutComparison, describeScene, GeminiError, parsePrice } from '../l
 import { cheapestIndex, describeOption, optionTitle, summarizeComparison } from '../lib/optionsSpeech';
 import { hasGeminiKey } from '../lib/config';
 import { HELP_TEXT, optionsQuery, parseIntent } from '../lib/intents';
-import { snapForAI } from '../lib/photo';
+import { readOnDevice } from '../lib/onDevice';
+import { snapPhoto } from '../lib/photo';
 import { feel, say, stopSpeaking } from '../lib/speech';
 import { useVoiceInput } from '../lib/useVoiceInput';
 import { describeSeen, targetFromSeen, useSession } from '../store/session';
@@ -317,12 +318,23 @@ export default function MainScreen() {
               await reply('The camera is not ready yet.');
               return;
             }
-            const photo = await snapForAI(camera.current);
-            if (!photo) {
+            const snap = await snapPhoto(camera.current);
+            if (!snap) {
               await reply("I couldn't take a picture. Try again.");
               return;
             }
-            const answer = await describeScene(photo, intent.question);
+            let answer: string;
+            try {
+              answer = await describeScene(snap.base64, intent.question);
+            } catch (e) {
+              // AI unavailable (limit reached, no internet): read the text on the phone instead.
+              const read = await readOnDevice(snap);
+              if (read.lines && read.lines.length > 0) {
+                await reply(`I couldn’t reach the AI, but I can read: ${read.lines.slice(0, 6).join(', ')}.`);
+                return;
+              }
+              throw e;
+            }
             await reply(answer);
             return;
           }

@@ -12,14 +12,20 @@ import { GeminiError, locateTarget, type Position } from '../lib/gemini';
 import { cueFromFrame, cueFromPosition, HELD_WIDTH, normalizeBounds, pulseIntervalMs, type Cue } from '../lib/guidance';
 import { compareProduct, normalizeBarcode } from '../lib/matching';
 import { lookupBarcode, type ProductInfo } from '../lib/openFoodFacts';
-import { snapForAI } from '../lib/photo';
+import { matchLabel, type LabelTarget } from '../lib/labelMatch';
+import { ocrAvailable } from '../lib/ocr';
+import { readOnDevice } from '../lib/onDevice';
+import { snapPhoto } from '../lib/photo';
 import { feel, say, sayIfQuiet, stopSpeaking } from '../lib/speech';
 import { useSession, type Target } from '../store/session';
 import { parseScreenCommand } from '../lib/screenCommands';
 import { useTalk } from '../lib/useTalk';
 import { TalkLayer } from '../components/TalkLayer';
 
-const VISION_INTERVAL_MS = 4000; // Gemini check when no barcode is guiding us
+// Photo check when no barcode is guiding us. The phone reads labels itself (phase 2),
+// so it can look more often; Gemini (which also says *where* it is) at most every GEMINI_GAP_MS.
+const VISION_INTERVAL_MS = ocrAvailable ? 2500 : 4000;
+const GEMINI_GAP_MS = ocrAvailable ? 8000 : 4000;
 const BARCODE_GUIDES_FOR_MS = 2500; // a barcode sighting counts as "live" this long
 const CUE_MIN_GAP_MS = 1300; // never speak directions more often than this
 const CUE_REPEAT_MS = 3500; // repeat the same direction after this long
@@ -43,6 +49,11 @@ function targetAsItem(t: Target): UsualItem {
     id: t.usualId ?? -1, category: '', brand: t.brand, name: t.name ?? t.label, variant: t.variant,
     size: t.size, barcode: t.barcode, notes: null, created_at: 0,
   };
+}
+
+/** The target in the shape the label matcher needs, or null if we don't know its name. */
+function labelTarget(t: Target): LabelTarget | null {
+  return t.name ? { brand: t.brand, name: t.name, variant: t.variant, size: t.size } : null;
 }
 
 function shortName(t: Target) {
@@ -74,6 +85,7 @@ export default function GetScreen() {
   const lastPulse = useRef(0);
   const visionBusy = useRef(false);
   const visionPausedUntil = useRef(0);
+  const lastGeminiAt = useRef(0);
   const lastHintAt = useRef(0);
   const lastMatchAt = useRef(0); // last time the target's barcode was seen at all
 
@@ -164,7 +176,7 @@ export default function GetScreen() {
   }, [announce]);
 
   // ---- Wrong product in hand ----
-  const wrongProduct = useCallback((key: string, name: string, reason: string | null) => {
+  const wrongProduct = useCallback((key: string, name: string | null, reason: string | null) => {
     const t = targetRef.current;
     if (!t) return;
     const last = lastMismatch.current.get(key) ?? 0;
@@ -172,7 +184,11 @@ export default function GetScreen() {
     lastMismatch.current.set(key, Date.now());
     feel.error();
     const where = t.position ? ` The one you want was ${t.position}.` : '';
-    announce(`Not that one. That’s ${name}${reason ? `, ${reason}` : ''}, not your ${shortName(t)}. Put it back.${where}`);
+    announce(
+      name
+        ? `Not that one. That’s ${name}${reason ? `, ${reason}` : ''}, not your ${shortName(t)}. Put it back.${where}`
+        : `Not that one: ${reason ?? 'it’s a different product'}. It’s not your ${shortName(t)}. Put it back.${where}`,
+    );
   }, [announce]);
 
   // ---- Barcode verdicts (cached per barcode) ----
@@ -226,7 +242,7 @@ export default function GetScreen() {
     }
   }, [hint, noteFix, speakCue, verdictFor, verify, wrongProduct]);
 
-  // ---- Gemini fallback: find it / check the package from a photo ----
+  // ---- Photo check: read the label on the phone first, Gemini as backup ----
   const visionCheck = useCallback(async (manual = false) => {
     const t = targetRef.current;
     if (!t || !camera.current || visionBusy.current) return;
@@ -235,21 +251,73 @@ export default function GetScreen() {
       verify('barcode');
       return;
     }
-    if (!hasGeminiKey) {
+    if (!hasGeminiKey && !ocrAvailable) {
       if (manual) announce('Checking the label needs a Gemini key. Show me the barcode instead.');
       return;
     }
-    if (!manual && Date.now() < visionPausedUntil.current) return;
     visionBusy.current = true;
     if (manual) {
       setPhase('checking');
       announce('Checking. Hold the package steady, front toward the camera.');
     }
     try {
-      const photo = await snapForAI(camera.current);
-      if (!photo) return;
-      const r = await locateTarget(photo, t.label);
+      const snap = await snapPhoto(camera.current);
+      if (!snap) return;
+
+      // 1) On the phone: free, instant, works offline.
+      const lt = labelTarget(t);
+      const read = await readOnDevice(snap);
       if (phaseRef.current === 'verified') return;
+      if (read.lines && lt) {
+        if (manual) {
+          // The shopper says they're holding it: one package fills the photo.
+          const v = matchLabel(read.lines, lt, 'package');
+          if (v.kind === 'match') {
+            setPhase('guiding');
+            verify('label');
+            return;
+          }
+          if (v.kind === 'conflict') {
+            setPhase('guiding');
+            wrongProduct(`label:${v.differences.join('|')}`, null, v.differences.join(', and '));
+            return;
+          }
+          if (v.kind === 'likely' && !hasGeminiKey) {
+            setPhase('guiding');
+            announce(`This looks like ${t.name}, but I can’t read the ${v.missing} yet. Turn the package a little and say check again.`);
+            return;
+          }
+          if ((v.kind === 'no_text' || v.kind === 'partial') && read.advice) {
+            setPhase('guiding');
+            announce(read.advice);
+            return;
+          }
+        } else {
+          // Not holding anything yet: the photo shows the shelf.
+          const v = matchLabel(read.lines, lt, 'shelf');
+          if (v.kind === 'match' || v.kind === 'likely') {
+            noteFix(0.6, 'right in front of the camera');
+            void hint(`Your ${shortName(t)} is right in front of the camera. Reach for it, then hold it up and say check.`, 6000);
+          } else if (v.kind === 'no_text' && read.advice) {
+            void hint(read.advice);
+            return;
+          }
+        }
+      }
+
+      // 2) Gemini: reads harder labels and says where the product is.
+      if (!hasGeminiKey) {
+        if (manual) {
+          setPhase('guiding');
+          announce('I couldn’t read the label. Turn the package so the front faces the camera, or show me the barcode.');
+        }
+        return;
+      }
+      if (!manual && (Date.now() < visionPausedUntil.current || Date.now() - lastGeminiAt.current < GEMINI_GAP_MS)) return;
+      lastGeminiAt.current = Date.now();
+      const r = await locateTarget(snap.base64, t.label);
+      // (The phase can change while we wait for Gemini.)
+      if ((phaseRef.current as Phase) === 'verified') return;
       if (manual) setPhase('guiding');
 
       if (r.holding) {

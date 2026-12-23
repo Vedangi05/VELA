@@ -10,16 +10,21 @@ import { describeItem, getUsual, setUsualBarcode, type UsualItem } from '../lib/
 import { checkShelf, GeminiError, suggestAlternatives, type Alternative, type Position } from '../lib/gemini';
 import { compareProduct, horizontalCue } from '../lib/matching';
 import { lookupBarcode } from '../lib/openFoodFacts';
-import { snapForAI } from '../lib/photo';
+import { matchLabel } from '../lib/labelMatch';
+import { ocrAvailable } from '../lib/ocr';
+import { readOnDevice } from '../lib/onDevice';
+import { snapForAI, snapPhoto } from '../lib/photo';
 import { feel, say, sayIfQuiet, stopSpeaking } from '../lib/speech';
 import { parseScreenCommand } from '../lib/screenCommands';
 import { useTalk } from '../lib/useTalk';
 import { TalkLayer } from '../components/TalkLayer';
 import { describeSeen, targetFromSeen, targetFromUsual, useSession } from '../store/session';
 
-// How often to send a shelf photo to Gemini. Free-tier limits are per minute,
-// so ~12 checks a minute leaves headroom for the other calls.
-const VISION_INTERVAL_MS = 5000;
+// How often to take a shelf photo. With on-device reading (phase 2) the phone reads
+// labels itself, so we can look more often; Gemini is only asked when the phone
+// can't decide, and at most every GEMINI_GAP_MS to stay within the free limits.
+const VISION_INTERVAL_MS = ocrAvailable ? 2500 : 5000;
+const GEMINI_GAP_MS = ocrAvailable ? 10000 : 5000;
 // After this long without finding it, Vela offers alternatives.
 const OFFER_ALTERNATIVES_AFTER_MS = 60000;
 // Minimum gap between routine spoken hints.
@@ -66,6 +71,7 @@ export default function SearchScreen() {
   const visionBusy = useRef(false);
   const visionPausedUntil = useRef(0);
   const visionFailures = useRef(0);
+  const lastGeminiAt = useRef(0);
   const offeredAlternatives = useRef(false);
   const handledCodes = useRef(new Map<string, number>());
   const warnedCodes = useRef(new Set<string>());
@@ -123,12 +129,12 @@ export default function SearchScreen() {
 
   // ---- Found it ----
   const markFound = useCallback(
-    (how: 'barcode' | 'vision', where: string | null) => {
+    (how: 'barcode' | 'vision' | 'label', where: string | null) => {
       const current = itemRef.current;
       if (!current) return;
       const already = phaseRef.current === 'found';
       if (how === 'barcode') setConfirmed(true);
-      if (already && how === 'vision') return;
+      if (already && how !== 'barcode') return;
       if (already && how === 'barcode') {
         feel.success();
         announce(`Confirmed by barcode. That's your ${current.name}.`);
@@ -142,7 +148,9 @@ export default function SearchScreen() {
       announce(
         how === 'barcode'
           ? `Found it! ${place}That's your ${describeItem(current)}, confirmed by barcode.`
-          : `I can see your ${current.name} ${where ?? 'in view'}. To double-check, point the camera at its barcode.`,
+          : how === 'label'
+            ? `I can read your ${describeItem(current)} right in front of the camera. To double-check, point the camera at its barcode.`
+            : `I can see your ${current.name} ${where ?? 'in view'}. To double-check, point the camera at its barcode.`,
       );
     },
     [announce, setTarget],
@@ -196,16 +204,42 @@ export default function SearchScreen() {
     [addSeen, announce, db, markFound],
   );
 
-  // ---- Periodic shelf photo check with Gemini (reads labels) ----
+  // ---- Periodic shelf photo check: read labels on the phone, Gemini as backup ----
   const runVisionCheck = useCallback(async () => {
     const current = itemRef.current;
     if (!current || !camera.current || visionBusy.current) return;
-    if (phaseRef.current !== 'searching' || Date.now() < visionPausedUntil.current) return;
+    if (phaseRef.current !== 'searching') return;
     visionBusy.current = true;
     try {
-      const photo = await snapForAI(camera.current);
-      if (!photo || phaseRef.current !== 'searching') return;
-      const check = await checkShelf(photo, describeItem(current));
+      const snap = await snapPhoto(camera.current);
+      if (!snap || phaseRef.current !== 'searching') return;
+
+      // 1) On the phone: free, instant, works offline.
+      const read = await readOnDevice(snap);
+      if (phaseRef.current !== 'searching') return;
+      if (read.lines) {
+        const v = matchLabel(read.lines, current, 'shelf');
+        if (v.kind === 'match') {
+          markFound('label', null);
+          return;
+        }
+        if (v.kind === 'likely') {
+          feel.heard();
+          hint(`I can read ${current.name} right in front of the camera. Move a little closer so I can check it's ${v.missing}.`, true);
+        } else if (v.kind === 'partial' && v.brandSeen && current.brand) {
+          hint(`I can see ${current.brand} products here. Move slowly, and a little closer.`);
+        } else if (read.advice) {
+          // Bad photo and nothing readable: help fix the picture, don't waste an AI call on it.
+          hint(read.advice);
+          return;
+        }
+      }
+
+      // 2) Gemini: reads harder labels and says where the product is. Used sparingly.
+      if (!hasGeminiKey || Date.now() < visionPausedUntil.current) return;
+      if (Date.now() - lastGeminiAt.current < GEMINI_GAP_MS) return;
+      lastGeminiAt.current = Date.now();
+      const check = await checkShelf(snap.base64, describeItem(current));
       visionFailures.current = 0;
       addSeen(check.seen);
       if (phaseRef.current !== 'searching') return;
@@ -266,7 +300,7 @@ export default function SearchScreen() {
         announce('I haven’t found it yet. You can keep searching, or tap Find alternatives at the bottom.');
         return;
       }
-      if (hasGeminiKey) void runVisionCheck();
+      if (hasGeminiKey || ocrAvailable) void runVisionCheck();
     }, VISION_INTERVAL_MS);
     return () => clearInterval(timer);
   }, [announce, phase, runVisionCheck]);

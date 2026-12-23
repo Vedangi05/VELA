@@ -7,6 +7,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors, sizes } from '../components/theme';
 import { exportBackup, importBackup } from '../lib/backup';
 import { aiConnection } from '../lib/config';
+import { ocrAvailable } from '../lib/ocr';
 import { feel, say } from '../lib/speech';
 import { DIET_CHOICES, describePrefs, usePrefs, type Budget, type VoiceMode } from '../store/prefs';
 
@@ -183,6 +184,9 @@ export default function SettingsScreen() {
         <Section title="Connection">
           <Text style={styles.statusLine}>Internet: {online === false ? 'offline' : online ? 'connected' : 'checking…'}</Text>
           <Text style={styles.statusLine}>AI: {aiConnection}</Text>
+          <Text style={styles.statusLine}>
+            Label reading on the phone: {ocrAvailable ? 'on' : 'off (needs the newest Vela build)'}
+          </Text>
           {aiConnection === 'direct key' && (
             <Text style={styles.help}>
               Fine for testing. Before sharing Vela with others, switch to the secure server (see SECURE_SETUP.md).

@@ -106,7 +106,7 @@ export function compareProduct(usual: UsualItem, scannedBarcode: string, info: P
   return { kind: 'near', differences: differences.length ? differences : ['not an exact match'] };
 }
 
-const FLAVOR_WORDS = [
+export const FLAVOR_WORDS = [
   'original', 'classic', 'light', 'dark', 'medium', 'blonde', 'decaf', 'french', 'vanilla', 'chocolate',
   'strawberry', 'hazelnut', 'caramel', 'mocha', 'honey', 'cinnamon', 'spicy', 'hot', 'mild', 'bbq', 'barbecue',
   'sour', 'cream', 'onion', 'cheddar', 'salt', 'vinegar', 'lime', 'lemon', 'garlic', 'whole', 'skim', '2%', '1%',

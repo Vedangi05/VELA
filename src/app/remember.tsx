@@ -10,7 +10,10 @@ import { hasGeminiKey } from '../lib/config';
 import { addUsual, deleteUsual } from '../lib/db';
 import { GeminiError, readProduct } from '../lib/gemini';
 import { lookupBarcode } from '../lib/openFoodFacts';
-import { snapForAI } from '../lib/photo';
+import { productFromLines } from '../lib/labelMatch';
+import { ocrAvailable } from '../lib/ocr';
+import { FEW_LINES, readOnDevice } from '../lib/onDevice';
+import { snapPhoto } from '../lib/photo';
 import { parseScreenCommand } from '../lib/screenCommands';
 import { feel, say, stopSpeaking } from '../lib/speech';
 import { useTalk } from '../lib/useTalk';
@@ -97,28 +100,58 @@ export default function RememberScreen() {
     askCategoryRef.current();
   }, [announce, save]);
 
-  // ---- Read the front label with Gemini ----
+  // ---- Read the front label: check the photo on the phone, then Gemini (or an offline guess) ----
   const readLabel = useCallback(async () => {
     if (busy.current || !camera.current) return;
-    if (!hasGeminiKey) {
+    if (!hasGeminiKey && !ocrAvailable) {
       void announce('Reading labels needs a Gemini key. Please show me the barcode instead.');
       return;
     }
     busy.current = true;
     setPhase('working');
     setStatus('Reading the label…');
+    const tryAgain = 'Then tap anywhere and say: read it. Or show me the barcode.';
     try {
-      const photo = await snapForAI(camera.current);
-      if (!photo) throw new Error('no photo');
-      const r = await readProduct(photo);
-      if (r.found) {
-        if (!category.current && r.category) category.current = r.category;
-        await gotProduct({ brand: r.brand, name: r.name, variant: r.variant, size: r.size, barcode: product.current?.barcode ?? null });
-      } else {
+      const snap = await snapPhoto(camera.current);
+      if (!snap) throw new Error('no photo');
+
+      // 1) On the phone: is there readable text at all? If not, say how to fix the photo.
+      const read = await readOnDevice(snap);
+      if (read.lines && read.lines.length < FEW_LINES) {
         setPhase('scanning');
         labelTries.current += 1;
-        await announce(`${r.advice ?? 'I can’t read the label yet.'} Then tap anywhere and say: read it. Or show me the barcode.`);
+        await announce(`${read.advice ?? 'I can’t read the label yet. Turn the package so the front faces the camera.'} ${tryAgain}`);
+        return;
       }
+
+      // 2) Gemini sorts the text into brand, name and flavor best.
+      let geminiProblem: string | null = null;
+      if (hasGeminiKey) {
+        try {
+          const r = await readProduct(snap.base64);
+          if (r.found) {
+            if (!category.current && r.category) category.current = r.category;
+            await gotProduct({ brand: r.brand, name: r.name, variant: r.variant, size: r.size, barcode: product.current?.barcode ?? null });
+            return;
+          }
+          setPhase('scanning');
+          labelTries.current += 1;
+          await announce(`${r.advice ?? 'I can’t read the label yet.'} ${tryAgain}`);
+          return;
+        } catch (e) {
+          // No internet, or the free limit: fall back to what the phone read.
+          geminiProblem = e instanceof GeminiError ? e.message : 'I couldn’t reach the AI.';
+        }
+      }
+
+      // 3) Offline: best guess from the text the phone read.
+      const guess = read.lines ? productFromLines(read.lines) : null;
+      if (guess?.name) {
+        await gotProduct({ ...guess, barcode: product.current?.barcode ?? null });
+        return;
+      }
+      setPhase('scanning');
+      await announce(`${geminiProblem ?? 'I couldn’t read that.'} ${tryAgain}`);
     } catch (e) {
       setPhase('scanning');
       await announce(e instanceof GeminiError ? e.message : 'I couldn’t read that. Tap anywhere and say: read it, to try again.');
