@@ -1,0 +1,49 @@
+# Unsigned iPhone development build of Vela on Expo's Macs (free plan: 15 iOS builds a month).
+# The result is an .ipa to install on your own iPhone with Sideloadly + a free Apple ID.
+# Same steps as .github/workflows/ios-dev-build.yml, for when GitHub's Macs are busy.
+#
+# Run:  eas build --platform ios --profile sideload
+
+build:
+  name: Vela iPhone dev build for Sideloadly
+  steps:
+    - eas/checkout
+    - eas/install_node_modules
+    - eas/prebuild
+    - run:
+        name: Install CocoaPods
+        working_directory: ios
+        command: pod install
+    - run:
+        name: Build the app (unsigned)
+        command: |
+          xcodebuild -version
+          xcodebuild \
+            -workspace ios/Vela.xcworkspace \
+            -scheme Vela \
+            -configuration Debug \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build > build.log 2>&1 || {
+              echo "===== ERRORS ====="
+              grep -E "error:|error -|failed" build.log | head -n 60
+              echo "===== LAST LINES ====="
+              tail -n 40 build.log
+              exit 1
+            }
+          echo "Build succeeded"
+    - run:
+        name: Package as .ipa
+        command: |
+          mkdir -p Payload ios/build
+          cp -R build/Build/Products/Debug-iphoneos/Vela.app Payload/
+          zip -qry ios/build/Vela-dev.ipa Payload
+    - eas/upload_artifact:
+        name: Upload the .ipa
+        inputs:
+          type: application-archive
+          path: ios/build/Vela-dev.ipa

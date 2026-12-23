@@ -46,6 +46,21 @@ show a link and QR code. Open it on the Android phone and install the app
 With a free Apple ID the app stops opening after **7 days**: repeat step 5 (no new build needed).
 Only your own iPhone can run it; up to 3 such apps at a time.
 
+Pick **macos-26** in the "GitHub Mac to build on" box. If a run fails with *"The job was not
+acquired by Runner"*, GitHub's Macs were busy: try again later, or use the Expo route below.
+
+### iPhone, other route (free Expo cloud build + Sideloadly)
+
+Use this when GitHub's Macs are busy. Expo's free plan includes 15 iPhone builds a month.
+
+```bash
+eas build --platform ios --profile sideload
+```
+
+It uploads the project (without `.env`), builds on Expo's Mac, and prints a link. Open the
+link, download the `.ipa` file, and install it with Sideloadly as in steps 4–6 above.
+The steps it runs are in `.eas/build/sideload-ios.yml`.
+
 ## Run it
 
 ```bash

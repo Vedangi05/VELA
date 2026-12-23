@@ -22,6 +22,14 @@
     },
     "production": {
       "autoIncrement": true
+    },
+    "sideload": {
+      "withoutCredentials": true,
+      "distribution": "internal",
+      "ios": {
+        "image": "latest",
+        "config": "sideload-ios.yml"
+      }
     }
   },
   "submit": {
