@@ -6,6 +6,8 @@ export type Snap = {
   uri: string;
   /** The same photo as base64, ready to send to Gemini if needed. */
   base64: string;
+  width: number;
+  height: number;
 };
 
 /**
@@ -20,7 +22,7 @@ export async function snapPhoto(camera: CameraView, width = 1024): Promise<Snap 
   const ref = await ImageManipulator.manipulate(photo.uri).resize({ width }).renderAsync();
   const out = await ref.saveAsync({ format: SaveFormat.JPEG, compress: 0.6, base64: true });
   if (!out.base64) return null;
-  return { uri: out.uri, base64: out.base64 };
+  return { uri: out.uri, base64: out.base64, width: out.width, height: out.height };
 }
 
 /** Takes a photo and returns it as base64 for Gemini (kept for existing callers). */

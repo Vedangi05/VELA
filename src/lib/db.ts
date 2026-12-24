@@ -1,4 +1,5 @@
 import type { SQLiteDatabase } from 'expo-sqlite';
+import { forgetKnownCache } from './looksDb';
 
 export const DB_NAME = 'vela.db';
 
@@ -17,7 +18,7 @@ export type UsualItem = {
 
 export type NewUsualItem = Omit<UsualItem, 'id' | 'created_at'>;
 
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2;
 
 /** Runs once when the app opens. Creates or upgrades the tables. */
 export async function migrate(db: SQLiteDatabase): Promise<void> {
@@ -46,6 +47,29 @@ export async function migrate(db: SQLiteDatabase): Promise<void> {
       );
     `);
   }
+  if (current < 2) {
+    // Phase 3: how products look (on-device AI) + the starter catalog.
+    await db.execAsync(`
+      CREATE TABLE IF NOT EXISTS looks (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        usual_id INTEGER,
+        catalog_code TEXT,
+        vec BLOB NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_looks_usual ON looks(usual_id);
+      CREATE INDEX IF NOT EXISTS idx_looks_catalog ON looks(catalog_code);
+      CREATE TABLE IF NOT EXISTS catalog (
+        code TEXT PRIMARY KEY NOT NULL,
+        category TEXT NOT NULL,
+        brand TEXT,
+        name TEXT NOT NULL,
+        size TEXT,
+        image_url TEXT,
+        updated_at INTEGER NOT NULL
+      );
+    `);
+  }
   await db.execAsync(`PRAGMA user_version = ${SCHEMA_VERSION}`);
 }
 
@@ -70,7 +94,9 @@ export async function addUsual(db: SQLiteDatabase, item: NewUsualItem): Promise<
 }
 
 export async function deleteUsual(db: SQLiteDatabase, id: number): Promise<void> {
+  await db.runAsync('DELETE FROM looks WHERE usual_id = ?', id);
   await db.runAsync('DELETE FROM usual_items WHERE id = ?', id);
+  forgetKnownCache();
 }
 
 /**

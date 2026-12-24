@@ -15,6 +15,8 @@ import { lookupBarcode, type ProductInfo } from '../lib/openFoodFacts';
 import { matchLabel, type LabelTarget } from '../lib/labelMatch';
 import { ocrAvailable } from '../lib/ocr';
 import { readOnDevice } from '../lib/onDevice';
+import { bestSimilarity, convincing, findInTiles, heldLook, looksAvailable, nearest, shelfLooks } from '../lib/look';
+import { knownProducts, looksForUsual, othersThan, type KnownProduct } from '../lib/looksDb';
 import { snapPhoto } from '../lib/photo';
 import { feel, say, sayIfQuiet, stopSpeaking } from '../lib/speech';
 import { useSession, type Target } from '../store/session';
@@ -86,6 +88,9 @@ export default function GetScreen() {
   const visionBusy = useRef(false);
   const visionPausedUntil = useRef(0);
   const lastGeminiAt = useRef(0);
+  // Phase 3: how the target looks, and other known products (to name a wrong one offline).
+  const targetLooks = useRef<Float32Array[]>([]);
+  const others = useRef<KnownProduct[]>([]);
   const lastHintAt = useRef(0);
   const lastMatchAt = useRef(0); // last time the target's barcode was seen at all
 
@@ -146,6 +151,12 @@ export default function GetScreen() {
       targetRef.current = t;
       setTargetState(t);
       setPhase('guiding');
+      const owner = { id: t.usualId ?? -1, barcode: t.barcode };
+      void (async () => {
+        if (!(await looksAvailable())) return;
+        targetLooks.current = await looksForUsual(db, owner);
+        others.current = othersThan(await knownProducts(db), owner);
+      })();
       announce(
         `Let’s get your ${t.label}. ` +
           (t.position ? `I last saw it ${t.position}. ` : '') +
@@ -305,7 +316,41 @@ export default function GetScreen() {
         }
       }
 
-      // 2) Gemini: reads harder labels and says where the product is.
+      // 2) On the phone, by sight (phase 3).
+      if (targetLooks.current.length > 0 || others.current.length > 0) {
+        if (manual) {
+          const look = await heldLook(snap);
+          const ocrSawText = !!read.lines && read.lines.length >= 2;
+          const ocrVerdict = read.lines && lt ? matchLabel(read.lines, lt, 'package').kind : 'no_text';
+          if (look && (ocrVerdict === 'other' || ocrVerdict === 'no_text' || !ocrSawText)) {
+            // The label didn't settle it. Does it look like a different known product?
+            const otherHit = nearest(look, others.current);
+            const targetScore = bestSimilarity(look, targetLooks.current);
+            if (otherHit && otherHit.score > targetScore) {
+              setPhase('guiding');
+              const name = [otherHit.item.brand, otherHit.item.name].filter(Boolean).join(' ');
+              wrongProduct(`look:${otherHit.item.key}`, name, 'by the look of the package');
+              return;
+            }
+            const bestOther = others.current.length ? Math.max(...others.current.map((o) => bestSimilarity(look, o.looks))) : null;
+            if (targetLooks.current.length > 0 && convincing(targetScore, bestOther) && !hasGeminiKey) {
+              setPhase('guiding');
+              announce(`It looks like your ${shortName(t)}, but I can’t read the label to be sure. Turn it so the front faces the camera, and say check again.`);
+              return;
+            }
+          }
+        } else if (targetLooks.current.length > 0) {
+          const hit = findInTiles(await shelfLooks(snap), targetLooks.current, others.current.map((o) => o.looks));
+          if (hit) {
+            const where = positionWords[hit.position];
+            const cue = cueFromPosition(hit.position, 'far');
+            noteFix(cue?.closeness ?? 0.2, where);
+            void hint(`It may be ${where}. ${cue?.say ?? 'Point the camera there.'}`, 5000);
+          }
+        }
+      }
+
+      // 3) Gemini: reads harder labels and says where the product is.
       if (!hasGeminiKey) {
         if (manual) {
           setPhase('guiding');

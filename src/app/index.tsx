@@ -284,6 +284,18 @@ export default function MainScreen() {
             router.push({ pathname: '/remember', params: { category: intent.category } });
             return;
 
+          case 'learn_look': {
+            const match = (await findUsuals(db, intent.query))[0];
+            if (!match) {
+              await reply(`I don’t have a usual ${intent.query} saved. Say: save my usual ${intent.query}, first.`);
+              return;
+            }
+            addTurn('vela', `Learning how your ${match.name} looks.`);
+            setStatus('idle');
+            router.push({ pathname: '/remember', params: { learnId: String(match.id) } });
+            return;
+          }
+
           case 'forget_usual': {
             if (!intent.query) {
               await reply('Which one? For example, say: forget my usual coffee.');

@@ -7,6 +7,7 @@ export type Intent =
   | { type: 'find_usual'; query: string }
   | { type: 'list_usuals' }
   | { type: 'save_usual'; category: string }
+  | { type: 'learn_look'; query: string } // "learn how my coffee looks"
   | { type: 'forget_usual'; query: string }
   | { type: 'pref'; cmd: PrefCommand }
   | { type: 'yes' }
@@ -43,6 +44,10 @@ export function parseIntent(raw: string): Intent {
   if (/\b(help|what can you do|commands)\b/.test(text) && !/\bhelp me (get|find)\b/.test(text)) {
     return { type: 'help' };
   }
+
+  const learn = text.match(/\b(?:learn|teach you|memorize|remember)\b\s+(?:how\s+)?(?:my\s+)?(?:usual\s+)?(.+?)\s+(?:looks?|look like)$/)
+    ?? text.match(/\b(?:learn|teach you)\s+(?:what\s+)?my\s+(?:usual\s+)?(.+?)(?:\s+looks?(?: like)?)?$/);
+  if (learn && learn[1] && !/\b(this|it)\b/.test(learn[1])) return { type: 'learn_look', query: learn[1].trim() };
 
   if (/\b(save|remember|add|set)\b.*\b(usual|regular)\b/.test(text)) {
     const cat = text.match(/\b(?:usual|regular)\s+(.+)$/);
@@ -87,7 +92,7 @@ export function parseIntent(raw: string): Intent {
     return { type: 'show_options', query: raw };
   }
 
-  if (/\b(what('s| is) (this|that|in front)|what do you see|describe|read (this|that|the label)|look at)\b/.test(text)) {
+  if (/\b(what('s| is) (this|that|in front)|what do you see|describe|read (this|that|the label)|look at|what does (this|that|it) look like|what am i (holding|looking at))\b/.test(text)) {
     return { type: 'describe', question: raw };
   }
 
@@ -109,6 +114,6 @@ export function optionsQuery(raw: string): string {
 export const HELP_TEXT =
   'You can say: find my usual coffee, and I will guide you along the shelf. ' +
   'What vegetarian pizzas here are under 6 dollars. Help me get that one, or get option 2. ' +
-  'What are my usuals. Remember this as my usual coffee. ' +
+  'What are my usuals. Remember this as my usual coffee. Learn how my coffee looks. ' +
   'I am vegetarian. Speak faster. ' +
   'What is in front of me. Repeat. Or stop.';

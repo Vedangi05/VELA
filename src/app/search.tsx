@@ -13,6 +13,8 @@ import { lookupBarcode } from '../lib/openFoodFacts';
 import { matchLabel } from '../lib/labelMatch';
 import { ocrAvailable } from '../lib/ocr';
 import { readOnDevice } from '../lib/onDevice';
+import { findInTiles, looksAvailable, shelfLooks } from '../lib/look';
+import { knownProducts, looksForUsual, othersThan } from '../lib/looksDb';
 import { snapForAI, snapPhoto } from '../lib/photo';
 import { feel, say, sayIfQuiet, stopSpeaking } from '../lib/speech';
 import { parseScreenCommand } from '../lib/screenCommands';
@@ -72,6 +74,11 @@ export default function SearchScreen() {
   const visionPausedUntil = useRef(0);
   const visionFailures = useRef(0);
   const lastGeminiAt = useRef(0);
+  // Phase 3: how the target looks, and how other known products look (for comparison).
+  const targetLooks = useRef<Float32Array[]>([]);
+  const otherLooks = useRef<Float32Array[][]>([]);
+  const lastLookAt = useRef(0);
+  const lookCost = useRef(0); // how long the last look check took, in ms
   const offeredAlternatives = useRef(false);
   const handledCodes = useRef(new Map<string, number>());
   const warnedCodes = useRef(new Set<string>());
@@ -112,6 +119,11 @@ export default function SearchScreen() {
       }
       itemRef.current = found;
       setItem(found);
+      void (async () => {
+        if (!(await looksAvailable())) return;
+        targetLooks.current = await looksForUsual(db, found);
+        otherLooks.current = othersThan(await knownProducts(db), found).map((k) => k.looks);
+      })();
       setTarget(targetFromUsual(found, describeItem(found)));
       startedAt.current = Date.now();
       setPhase('searching');
@@ -235,7 +247,25 @@ export default function SearchScreen() {
         }
       }
 
-      // 2) Gemini: reads harder labels and says where the product is. Used sparingly.
+      // 2) On the phone, by sight: which part of the photo looks like the usual?
+      //    A hint for where to point, not proof (lookalikes share packaging).
+      //    Scheduled so it uses at most about a third of the time.
+      const now = Date.now();
+      if (targetLooks.current.length > 0 && now - lastLookAt.current > Math.max(2000, lookCost.current * 3)) {
+        lastLookAt.current = now;
+        const tiles = await shelfLooks(snap);
+        lookCost.current = Date.now() - now;
+        if (phaseRef.current !== 'searching') return;
+        const hit = findInTiles(tiles, targetLooks.current, otherLooks.current);
+        if (hit) {
+          const where = positionWords[hit.position];
+          setTarget(targetFromUsual(current, describeItem(current), where));
+          feel.heard();
+          hint(`Something that looks like your ${current.name} is ${where}. Point the camera there and move a little closer.`);
+        }
+      }
+
+      // 3) Gemini: reads harder labels and says where the product is. Used sparingly.
       if (!hasGeminiKey || Date.now() < visionPausedUntil.current) return;
       if (Date.now() - lastGeminiAt.current < GEMINI_GAP_MS) return;
       lastGeminiAt.current = Date.now();

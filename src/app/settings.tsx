@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import { useNetworkState } from 'expo-network';
 import { useRouter } from 'expo-router';
@@ -8,6 +8,9 @@ import { colors, sizes } from '../components/theme';
 import { exportBackup, importBackup } from '../lib/backup';
 import { aiConnection } from '../lib/config';
 import { ocrAvailable } from '../lib/ocr';
+import { getCatalogStatus, onCatalogStatus, syncCatalog, type CatalogStatus } from '../lib/catalog';
+import { looksAvailable } from '../lib/look';
+import { catalogStats } from '../lib/looksDb';
 import { feel, say } from '../lib/speech';
 import { DIET_CHOICES, describePrefs, usePrefs, type Budget, type VoiceMode } from '../store/prefs';
 
@@ -19,6 +22,15 @@ export default function SettingsScreen() {
   const { prefs, update } = usePrefs();
   const [avoid, setAvoid] = useState(prefs.avoid);
   const [busy, setBusy] = useState(false);
+  const [looksOn, setLooksOn] = useState<boolean | null>(null);
+  const [catalog, setCatalog] = useState<CatalogStatus>(getCatalogStatus());
+  useEffect(() => {
+    void looksAvailable().then(setLooksOn);
+    void catalogStats(db).then(({ learned }) =>
+      setCatalog((c) => (c.state === 'idle' ? { ...c, learned, message: learned ? '' : 'Not started yet.' } : c)),
+    );
+    return onCatalogStatus(setCatalog);
+  }, [db]);
 
   const set = (patch: Parameters<typeof update>[1]) => void update(db, patch);
 
@@ -192,7 +204,37 @@ export default function SettingsScreen() {
               Fine for testing. Before sharing Vela with others, switch to the secure server (see SECURE_SETUP.md).
             </Text>
           )}
-          <Text style={styles.help}>Barcode scanning works offline. Voice and label reading need internet.</Text>
+          <Text style={styles.statusLine}>
+            Recognising products by look: {looksOn === null ? 'checking…' : looksOn ? 'on' : 'off (needs the newest Vela build)'}
+          </Text>
+          <Text style={styles.help}>
+            Barcodes, label reading and recognising by look work offline. Voice and comparing options need internet.
+          </Text>
+        </Section>
+
+        {/* --- Starter catalog (phase 3) --- */}
+        <Section title="Starter catalog">
+          <Text style={styles.statusLine}>
+            {catalog.learned} products learned. {catalog.message}
+          </Text>
+          <Text style={styles.help}>
+            On Wi-Fi, Vela downloads about 200 popular grocery products and learns how they look, so it can tell what you’re
+            holding without internet. Product data and photos: Open Food Facts (openfoodfacts.org), shared under the Open
+            Database License and CC BY-SA.
+          </Text>
+          {catalog.state !== 'running' && looksOn && (
+            <Pressable
+              onPress={() => {
+                feel.heard();
+                void say('Downloading the starter catalog now. This takes a few minutes.');
+                void syncCatalog(db, true);
+              }}
+              style={styles.linkButton}
+              accessibilityRole="button"
+            >
+              <Text style={styles.linkText}>Download catalog now</Text>
+            </Pressable>
+          )}
         </Section>
       </ScrollView>
     </View>

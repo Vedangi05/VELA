@@ -51,7 +51,8 @@
         }
       ],
       "expo-sqlite",
-      "expo-sharing"
+      "expo-sharing",
+      "react-native-fast-tflite"
     ],
     "extra": {
       "router": {

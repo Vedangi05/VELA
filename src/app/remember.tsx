@@ -7,13 +7,15 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { TalkLayer } from '../components/TalkLayer';
 import { colors, sizes } from '../components/theme';
 import { hasGeminiKey } from '../lib/config';
-import { addUsual, deleteUsual } from '../lib/db';
+import { addUsual, deleteUsual, getUsual } from '../lib/db';
 import { GeminiError, readProduct } from '../lib/gemini';
 import { lookupBarcode } from '../lib/openFoodFacts';
 import { productFromLines } from '../lib/labelMatch';
 import { ocrAvailable } from '../lib/ocr';
 import { FEW_LINES, readOnDevice } from '../lib/onDevice';
 import { snapPhoto } from '../lib/photo';
+import { learnLooks } from '../lib/learnLooks';
+import { looksAvailable } from '../lib/look';
 import { parseScreenCommand } from '../lib/screenCommands';
 import { feel, say, stopSpeaking } from '../lib/speech';
 import { useTalk } from '../lib/useTalk';
@@ -44,7 +46,9 @@ export default function RememberScreen() {
   const db = useSQLiteContext();
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const params = useLocalSearchParams<{ category?: string }>();
+  const params = useLocalSearchParams<{ category?: string; learnId?: string }>();
+  // "Learn how my coffee looks": teach the look of an already saved usual.
+  const learnId = params.learnId ? Number(params.learnId) : null;
   const [permission] = useCameraPermissions();
   const camera = useRef<CameraView>(null);
 
@@ -85,7 +89,15 @@ export default function RememberScreen() {
     feel.success();
     const text = `Saved. Your usual ${cat} is ${describe(p) || cat}.`;
     setSavedText(text);
-    await announce(`${text} If that’s wrong, tap anywhere and say undo. Otherwise say done.`);
+    const finish = 'If that’s wrong, tap anywhere and say undo. Otherwise say done.';
+    // Phase 3: also learn how it looks, so Vela can spot it on the shelf by sight.
+    if (camera.current && (await looksAvailable())) {
+      await announce(`${text} Keep holding it toward the camera for a moment, so I can learn how it looks.`);
+      const n = await learnLooks(camera.current, db, id);
+      await announce(n > 0 ? `Got it, I know how it looks now. ${finish}` : finish);
+    } else {
+      await announce(`${text} ${finish}`);
+    }
   }, [announce, db]);
 
   // Placeholder; replaced below once useTalk exists (needed to ask for the category).
@@ -182,8 +194,41 @@ export default function RememberScreen() {
     }
   }, [announce, gotProduct, readLabel]);
 
+  // ---- Learn mode: teach the look of an existing usual ----
+  useEffect(() => {
+    if (learnId === null) return;
+    let cancelled = false;
+    (async () => {
+      setPhase('working');
+      const item = await getUsual(db, learnId);
+      if (cancelled) return;
+      if (!item) {
+        await announce('I couldn’t find that usual item. Say done to go back.');
+        return;
+      }
+      if (!(await looksAvailable())) {
+        await announce('Learning how products look needs the newest Vela build. Say done to go back.');
+        return;
+      }
+      await announce(`Hold your ${item.name} toward the camera, front first, about a foot away. Keep it still.`);
+      await new Promise((r) => setTimeout(r, 1500));
+      if (cancelled || !camera.current) return;
+      const n = await learnLooks(camera.current, db, learnId, 4);
+      if (cancelled) return;
+      setPhase('saved');
+      const text = n > 0 ? `Got it. I know how your ${item.name} looks now.` : 'I couldn’t take the photos. Say again, to try once more.';
+      setSavedText(text);
+      if (n > 0) feel.success();
+      await announce(`${text} Say done to finish.`);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [announce, db, learnId]);
+
   // ---- Start + label fallback timer ----
   useEffect(() => {
+    if (learnId !== null) return;
     void announce(
       (category.current ? `Let’s save your usual ${category.current}. ` : 'Let’s save one of your usual products. ') +
         'Hold the package about a foot from the camera and turn it slowly, so I can find the barcode. ' +
@@ -204,7 +249,7 @@ export default function RememberScreen() {
       clearInterval(timer);
       void stopSpeaking();
     };
-  }, [announce, readLabel]);
+  }, [announce, learnId, readLabel]);
 
   const done = () => {
     void stopSpeaking();
@@ -228,6 +273,17 @@ export default function RememberScreen() {
   // ---- Voice ----
   const onCommand = async (text: string) => {
     const t = text.toLowerCase();
+    if (learnId !== null) {
+      // Learn mode only understands: done, again.
+      const c = parseScreenCommand(text);
+      if (c.type === 'again' && camera.current) {
+        setPhase('working');
+        const n = await learnLooks(camera.current, db, learnId, 4);
+        setPhase('saved');
+        return void announce(n > 0 ? 'Learned a few more photos. Say done to finish.' : 'I couldn’t take the photos. Say again, to try once more.');
+      }
+      return done();
+    }
     if (/\b(undo|wrong|delete|remove|not right|that's not it|no)\b/.test(t) && phaseRef.current === 'saved') return undo();
 
     if (phaseRef.current === 'ask_category') {
